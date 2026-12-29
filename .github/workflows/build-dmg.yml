@@ -58,23 +58,24 @@ jobs:
         run: |
           set -euo pipefail
           BUNDLE="src-tauri/target/aarch64-apple-darwin/release/bundle"
-          APP=$(find "$BUNDLE" -maxdepth 3 -type d -name "MySSI.app" | head -n 1)
-          test -n "$APP" && test -d "$APP"
-          echo "app: $APP"
+          RAW=$(find "$BUNDLE" -maxdepth 3 -type f -name "*.dmg" | head -n 1)
+          test -n "$RAW" && test -f "$RAW"
+          echo "raw dmg: $RAW"
+          ls -lh "$RAW"
+          # 마운트해서 .app과 응용 프로그램 링크가 들어 있는지 확인
+          # (Tauri는 .dmg를 만든 뒤 bundle/macos의 MySSI.app을 지우므로 반드시 .dmg 안에서 확인한다)
+          MOUNT="${RUNNER_TEMP:-/tmp}/myssi-dmg"
+          mkdir -p "$MOUNT"
+          hdiutil attach "$RAW" -nobrowse -readonly -mountpoint "$MOUNT"
+          ls -la "$MOUNT"
+          test -d "$MOUNT/MySSI.app"
+          test -L "$MOUNT/Applications" || test -d "$MOUNT/Applications"
+          APP="$MOUNT/MySSI.app"
           BIN=$(ls "$APP/Contents/MacOS" | head -n 1)
           echo "binary: $BIN"
           file "$APP/Contents/MacOS/$BIN"
           lipo -archs "$APP/Contents/MacOS/$BIN"
           codesign -dv --verbose=2 "$APP" 2>&1 | sed -n '1,8p' || true
-          RAW=$(find "$BUNDLE" -maxdepth 3 -type f -name "*.dmg" | head -n 1)
-          test -n "$RAW" && test -f "$RAW"
-          echo "raw dmg: $RAW"
-          # 마운트해서 .app과 응용 프로그램 링크가 들어 있는지 확인
-          MOUNT=$(hdiutil attach "$RAW" -nobrowse -readonly | awk '/\/Volumes\//{print $NF}' | tail -n 1)
-          echo "mounted at: $MOUNT"
-          ls -la "$MOUNT"
-          test -d "$MOUNT/MySSI.app"
-          test -L "$MOUNT/Applications" || test -d "$MOUNT/Applications"
           hdiutil detach "$MOUNT"
           cp "$RAW" "MySSI-macOS-arm64.dmg"
           shasum -a 256 "MySSI-macOS-arm64.dmg" > "MySSI-macOS-arm64.dmg.sha256"
