@@ -1,0 +1,6 @@
+{
+  "identifier": "default",
+  "description": "Core permissions for the main window. The MySSI page is a remote website, so no remote URLs are granted IPC access.",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}
