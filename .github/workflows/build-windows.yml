@@ -1,0 +1,124 @@
+name: Build MySSI for Windows
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "src-tauri/**"
+      - "dist/**"
+      - "package.json"
+      - "package-lock.json"
+      - ".github/workflows/build-windows.yml"
+      - ".github/release-notes.md"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-myssi-windows
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build Windows installer (.exe)
+    runs-on: windows-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+          key: windows-x64
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build MySSI installer (.exe)
+        run: npm run tauri -- build --target x86_64-pc-windows-msvc --bundles nsis
+
+      - name: Verify and rename installer
+        shell: bash
+        run: |
+          set -euo pipefail
+          BUNDLE="src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis"
+          ls -la "$BUNDLE"
+          RAW=$(find "$BUNDLE" -maxdepth 1 -type f -iname "*-setup.exe" | head -n 1)
+          test -n "$RAW" && test -f "$RAW"
+          echo "raw installer: $RAW"
+          ls -lh "$RAW"
+          SIZE=$(stat -c %s "$RAW")
+          echo "installer size: $SIZE bytes"
+          test "$SIZE" -gt 1000000
+          cp "$RAW" "MySSI-Windows-x64-setup.exe"
+          sha256sum "MySSI-Windows-x64-setup.exe" > "MySSI-Windows-x64-setup.exe.sha256"
+          ls -lh "MySSI-Windows-x64-setup.exe" "MySSI-Windows-x64-setup.exe.sha256"
+          cat "MySSI-Windows-x64-setup.exe.sha256"
+
+      - name: Read app version
+        id: version
+        shell: bash
+        run: |
+          V=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          echo "tag=v$V" >> "$GITHUB_OUTPUT"
+
+      - name: Smoke-test silent install (x64 + version)
+        shell: pwsh
+        run: |
+          $setup = Join-Path $PWD "MySSI-Windows-x64-setup.exe"
+          $p = Start-Process -FilePath $setup -ArgumentList "/S" -Wait -PassThru
+          Write-Host "installer exit code: $($p.ExitCode)"
+          if ($p.ExitCode -ne 0) { throw "installer exited with code $($p.ExitCode)" }
+          $exe = Get-ChildItem -Path $env:LOCALAPPDATA -Filter "MySSI.exe" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $exe) { throw "MySSI.exe was not found under LOCALAPPDATA after silent install" }
+          Write-Host "installed: $($exe.FullName)"
+          $bytes = [System.IO.File]::ReadAllBytes($exe.FullName)
+          $peOffset = [BitConverter]::ToInt32($bytes, 0x3C)
+          $machine = [BitConverter]::ToUInt16($bytes, $peOffset + 4)
+          Write-Host ("machine: 0x{0:X4}" -f $machine)
+          if ($machine -ne 0x8664) { throw ("installed MySSI.exe is not x64 (machine 0x{0:X4})" -f $machine) }
+          $vi = $exe.VersionInfo
+          Write-Host "ProductVersion: $($vi.ProductVersion) FileVersion: $($vi.FileVersion) Description: $($vi.FileDescription)"
+          $expected = "${{ steps.version.outputs.version }}"
+          if (-not "$($vi.ProductVersion)".StartsWith($expected)) {
+            throw "ProductVersion $($vi.ProductVersion) does not match expected $expected"
+          }
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MySSI-Windows-x64
+          path: |
+            MySSI-Windows-x64-setup.exe
+            MySSI-Windows-x64-setup.exe.sha256
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.version.outputs.tag }}
+          name: MySSI ${{ steps.version.outputs.version }}
+          body_path: .github/release-notes.md
+          files: |
+            MySSI-Windows-x64-setup.exe
+            MySSI-Windows-x64-setup.exe.sha256
+          fail_on_unmatched_files: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
