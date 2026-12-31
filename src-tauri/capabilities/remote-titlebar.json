@@ -1,0 +1,11 @@
+{
+  "identifier": "remote-titlebar",
+  "description": "The one thing the remote MySSI page may ask the window for: start a title-bar drag and toggle maximize (so double-clicking the top strip maximizes the window on macOS). Nothing else is granted to remote content.",
+  "windows": ["main"],
+  "remote": { "urls": ["https://my-ssi.vercel.app/*"] },
+  "permissions": [
+    "core:window:allow-start-dragging",
+    "core:window:allow-internal-toggle-maximize",
+    "core:window:allow-toggle-maximize"
+  ]
+}
