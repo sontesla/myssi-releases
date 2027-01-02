@@ -182,8 +182,8 @@ pub fn run() {
                 .min_inner_size(960.0, 640.0)
                 .center()
                 .resizable(true)
-                .user_agent(desktop_user_agent())
-                .initialization_script(&desktop_marker_script())
+                .user_agent(desktop_user_agent().as_str())
+                .initialization_script(desktop_marker_script().as_str())
                 .on_navigation(move |url| {
                     if stays_in_app(url) {
                         true
