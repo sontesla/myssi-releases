@@ -13,14 +13,78 @@ const APP_URL: &str = "https://my-ssi.vercel.app";
 const APP_HOST: &str = "my-ssi.vercel.app";
 /// One key from anywhere (⌘⇧Space on a Mac, Ctrl+Shift+Space on Windows) opens MySSI on Toby.
 const TOBY_SHORTCUT: &str = "CommandOrControl+Shift+Space";
+/// The app version compiled into this build (shown by the web app's desktop detection).
+const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// Pages that stay inside the app: MySSI itself and Tauri's internal schemes.
+///
+/// Pages that stay inside the app: MySSI itself, Tauri's internal schemes, and the frames the
+/// live site embeds:
+///  - the Study Session music player loads its videos in an iframe from youtube-nocookie.com
+///    (and youtube.com/embed). Those frames MUST load inside the app — handing them to the
+///    default browser opened a bare `embed/?…` tab with “Error 153”.
+///  - Google school sign-in and the Supabase OAuth callback finish in the app window so the
+///    session cookie lands in the app's own WebView.
+/// Every other link (Canvas, the school site, mail, phone) still opens in the browser.
 fn stays_in_app(url: &tauri::Url) -> bool {
     match url.scheme() {
         "tauri" | "about" | "blob" | "data" => true,
-        "https" => url.host_str() == Some(APP_HOST),
+        "https" => {
+            let host = url.host_str().unwrap_or("");
+            let path = url.path();
+            if host == APP_HOST {
+                return true;
+            }
+            // YouTube embed frames (the Study Session player).
+            if matches!(
+                host,
+                "www.youtube-nocookie.com" | "youtube-nocookie.com" | "www.youtube.com" | "youtube.com"
+            ) && (path.starts_with("/embed")
+                || path.starts_with("/youtubei/")
+                || path.starts_with("/watch")
+                || path.starts_with("/playlist"))
+            {
+                return true;
+            }
+            if host == "consent.youtube.com" {
+                return true;
+            }
+            // School-account sign-in: Google's chooser and the Supabase auth callback.
+            if host == "accounts.google.com" || host.starts_with("accounts.") && host.ends_with(".google.com") {
+                return true;
+            }
+            if host.ends_with(".supabase.co") && path.starts_with("/auth/") {
+                return true;
+            }
+            false
+        }
         _ => false,
     }
+}
+
+/// The desktop app marks its User-Agent (`MySSIDesktop/<version> (mac|windows)`) so the live
+/// site knows on the very first request that it is running inside the app: install prompts
+/// hide and the app-only toolbar/layout switches on without a flash. The injected marker
+/// (`window.__MYSSI_DESKTOP__`) does the same for scripts and older signals.
+fn desktop_user_agent() -> String {
+    if cfg!(target_os = "macos") {
+        format!(
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) MySSIDesktop/{} (mac)",
+            APP_VERSION
+        )
+    } else {
+        format!(
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 MySSIDesktop/{} (windows)",
+            APP_VERSION
+        )
+    }
+}
+
+fn desktop_marker_script() -> String {
+    let platform = if cfg!(target_os = "macos") { "mac" } else { "windows" };
+    format!(
+        "(function(){{try{{window.__MYSSI_DESKTOP__={{version:'{}',platform:'{}'}};}}catch(e){{}}}})();",
+        APP_VERSION, platform
+    )
 }
 
 /// External links (Canvas, the school site, YouTube, mail, phone) open in the
@@ -73,7 +137,7 @@ fn on_menu(app: &AppHandle, id: &str) {
 #[cfg(target_os = "macos")]
 const TITLEBAR_DRAG_SCRIPT: &str = r#"
 (function () {
-  var BAND = 28;
+  var BAND = 40;
   var internals = window.__TAURI_INTERNALS__;
   if (!internals || typeof internals.invoke !== 'function') return;
   function inTitleBar(e) {
@@ -118,6 +182,8 @@ pub fn run() {
                 .min_inner_size(960.0, 640.0)
                 .center()
                 .resizable(true)
+                .user_agent(desktop_user_agent())
+                .initialization_script(&desktop_marker_script())
                 .on_navigation(move |url| {
                     if stays_in_app(url) {
                         true
